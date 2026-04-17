@@ -1,0 +1,9 @@
+{
+  "name": "inventory-qr-netlify-app",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Mobile QR inventory tracker for Netlify + Google Sheets",
+  "dependencies": {
+    "googleapis": "^126.0.1"
+  }
+}

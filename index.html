@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Inventory QR Scanner</title>
+  <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+  <style>
+    :root{
+      --bg:#f6f8fb; --card:#ffffff; --ink:#17324d; --muted:#6b7280;
+      --brand:#1f4e78; --brand2:#0f766e; --line:#dbe4ee; --ok:#166534; --bad:#b91c1c;
+    }
+    *{box-sizing:border-box}
+    body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:var(--bg);color:var(--ink)}
+    .wrap{max-width:760px;margin:0 auto;padding:18px}
+    .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:16px;box-shadow:0 8px 24px rgba(0,0,0,.05)}
+    h1{font-size:1.4rem;margin:0 0 8px}
+    h2{font-size:1rem;margin:0 0 12px}
+    .muted{color:var(--muted);font-size:.92rem}
+    label{display:block;font-weight:600;margin:12px 0 6px}
+    input, select, textarea, button{
+      width:100%;padding:14px;border-radius:12px;border:1px solid var(--line);font-size:16px;background:#fff
+    }
+    textarea{min-height:90px;resize:vertical}
+    button{background:var(--brand);color:#fff;border:none;font-weight:700}
+    button.secondary{background:#fff;color:var(--brand);border:1px solid var(--brand)}
+    button.success{background:var(--brand2)}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    .actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+    #reader{width:100%;border-radius:14px;overflow:hidden;border:1px solid var(--line);background:#000;min-height:240px}
+    .pill{display:inline-block;padding:6px 10px;border-radius:999px;font-size:.84rem;font-weight:700}
+    .ok{background:#e9f8ee;color:var(--ok)}
+    .bad{background:#fdecec;color:var(--bad)}
+    .lookup{background:#f8fbff;border:1px dashed #bfd5e8;padding:12px;border-radius:12px;margin-top:12px}
+    .small{font-size:.85rem}
+    .footer{font-size:.82rem;color:var(--muted);text-align:center;padding:8px}
+    @media (max-width:640px){.grid,.actions{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Inventory QR Scanner</h1>
+      <div class="muted">Netlify-hosted mobile app for 30 inventory items, Google Sheets transaction logging, quantity tracking, and purchase-order capture.</div>
+    </div>
+
+    <div class="card">
+      <h2>1) Scan or type QR code</h2>
+      <div id="reader"></div>
+      <div class="actions">
+        <button type="button" id="startBtn">Start camera</button>
+        <button type="button" class="secondary" id="stopBtn">Stop camera</button>
+      </div>
+      <label for="qrCode">QR code value</label>
+      <input id="qrCode" placeholder="Example: INV-001" />
+      <div class="actions">
+        <button type="button" class="secondary" id="lookupBtn">Lookup item</button>
+        <button type="button" class="secondary" id="clearBtn">Clear</button>
+      </div>
+      <div id="lookupBox" class="lookup" style="display:none"></div>
+    </div>
+
+    <div class="card">
+      <h2>2) Record inventory movement</h2>
+      <div class="grid">
+        <div>
+          <label for="action">Action</label>
+          <select id="action">
+            <option value="OUT">OUT / pulled for PO</option>
+            <option value="IN">IN / returned or restocked</option>
+          </select>
+        </div>
+        <div>
+          <label for="quantity">Quantity</label>
+          <input id="quantity" type="number" inputmode="numeric" min="1" step="1" value="1" />
+        </div>
+      </div>
+
+      <label for="purchaseOrder">Purchase order / job #</label>
+      <input id="purchaseOrder" placeholder="Example: PO-10482" />
+
+      <div class="grid">
+        <div>
+          <label for="requestedBy">Requested by</label>
+          <input id="requestedBy" placeholder="Initials or name" />
+        </div>
+        <div>
+          <label for="source">Source</label>
+          <input id="source" value="Netlify Mobile App" />
+        </div>
+      </div>
+
+      <label for="notes">Notes</label>
+      <textarea id="notes" placeholder="Optional notes"></textarea>
+
+      <div class="actions">
+        <button type="button" class="success" id="submitBtn">Submit scan</button>
+        <button type="button" class="secondary" id="repeatBtn">Scan next item</button>
+      </div>
+      <div id="result" style="margin-top:14px"></div>
+    </div>
+
+    <div class="footer">Tip: host this page on Netlify over HTTPS and connect the included Netlify Function to your Google Sheet.</div>
+  </div>
+
+  <script>
+    let qrScanner = null;
+    let cameraRunning = false;
+    let lastScan = "";
+    const $ = (id) => document.getElementById(id);
+    const result = $("result");
+    const lookupBox = $("lookupBox");
+
+    function toast(msg, ok = true) {
+      result.innerHTML = `<span class="pill ${ok ? "ok":"bad"}">${msg}</span>`;
+    }
+
+    function renderLookup(data) {
+      lookupBox.style.display = "block";
+      lookupBox.innerHTML = `
+        <div><strong>${data.itemName}</strong></div>
+        <div class="small">Item ID: ${data.itemId}</div>
+        <div class="small">QR: ${data.qrCode}</div>
+        <div class="small">Location: ${data.location || "-"}</div>
+        <div class="small">Current Qty: <strong>${data.currentQty}</strong> | Reorder Point: ${data.reorderPoint}</div>
+        <div class="small">Status: <strong>${data.status}</strong></div>
+      `;
+    }
+
+    async function lookupItem() {
+      const qrCode = $("qrCode").value.trim();
+      if (!qrCode) {
+        toast("Enter or scan a QR code first", false);
+        return;
+      }
+      lookupBox.style.display = "none";
+      try {
+        const res = await fetch(`/.netlify/functions/inventory?qr=${encodeURIComponent(qrCode)}`);
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || "Lookup failed");
+        renderLookup(data.item);
+        toast("Item found");
+      } catch (err) {
+        toast(err.message || "Lookup failed", false);
+      }
+    }
+
+    function onScanSuccess(decodedText) {
+      if (decodedText === lastScan) return;
+      lastScan = decodedText;
+      $("qrCode").value = decodedText;
+      lookupItem();
+      if (navigator.vibrate) navigator.vibrate(120);
+    }
+
+    async function startCamera() {
+      try {
+        if (!qrScanner) qrScanner = new Html5Qrcode("reader");
+        if (cameraRunning) return;
+        await qrScanner.start(
+          { facingMode: "environment" },
+          { fps: 10, qrbox: { width: 220, height: 220 } },
+          onScanSuccess
+        );
+        cameraRunning = true;
+        toast("Camera started");
+      } catch (err) {
+        toast("Camera could not start. Check camera permissions and HTTPS hosting.", false);
+      }
+    }
+
+    async function stopCamera() {
+      if (!qrScanner || !cameraRunning) return;
+      try {
+        await qrScanner.stop();
+      } catch (_) {}
+      cameraRunning = false;
+      toast("Camera stopped");
+    }
+
+    async function submitScan() {
+      const payload = {
+        qrCode: $("qrCode").value.trim(),
+        action: $("action").value,
+        quantity: Number($("quantity").value),
+        purchaseOrder: $("purchaseOrder").value.trim(),
+        requestedBy: $("requestedBy").value.trim(),
+        notes: $("notes").value.trim(),
+        source: $("source").value.trim() || "Netlify Mobile App"
+      };
+
+      if (!payload.qrCode) return toast("Scan or enter a QR code", false);
+      if (!payload.quantity || payload.quantity < 1) return toast("Quantity must be at least 1", false);
+      if (!payload.purchaseOrder) return toast("Purchase order / job # is required", false);
+
+      try {
+        const res = await fetch("/.netlify/functions/inventory", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || "Save failed");
+        renderLookup(data.item);
+        toast(`Saved. New qty: ${data.item.currentQty}`);
+      } catch (err) {
+        toast(err.message || "Save failed", false);
+      }
+    }
+
+    function clearForm() {
+      $("qrCode").value = "";
+      $("quantity").value = 1;
+      $("purchaseOrder").value = "";
+      $("requestedBy").value = "";
+      $("notes").value = "";
+      lookupBox.style.display = "none";
+      result.innerHTML = "";
+      lastScan = "";
+    }
+
+    $("startBtn").addEventListener("click", startCamera);
+    $("stopBtn").addEventListener("click", stopCamera);
+    $("lookupBtn").addEventListener("click", lookupItem);
+    $("submitBtn").addEventListener("click", submitScan);
+    $("clearBtn").addEventListener("click", clearForm);
+    $("repeatBtn").addEventListener("click", () => { clearForm(); startCamera(); });
+    $("qrCode").addEventListener("change", lookupItem);
+  </script>
+</body>
+</html>
